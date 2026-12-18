@@ -53,9 +53,18 @@ export function renderText(result, sourceName = "ledger") {
   if (result.anomalies.length) {
     lines.push("");
     lines.push("anomalies (row = line in source, header is row 1):");
-    for (const a of result.anomalies) {
+    const MAX_SHOWN = 200;
+    for (const a of result.anomalies.slice(0, MAX_SHOWN)) {
       lines.push(`  [${a.severity}] row ${a.row} ${a.code}` +
         (a.id ? ` id=${a.id}` : "") + ` — ${a.detail}`);
+    }
+    if (result.anomalies.length > MAX_SHOWN) {
+      const byCode = {};
+      for (const a of result.anomalies) byCode[a.code] = (byCode[a.code] || 0) + 1;
+      lines.push(`  … and ${result.anomalies.length - MAX_SHOWN} more ` +
+        `(full list in --json). Counts by code: ` +
+        Object.entries(byCode).sort((x, y) => y[1] - x[1])
+          .map(([c, n]) => `${c}×${n}`).join(", "));
     }
   } else {
     lines.push("");

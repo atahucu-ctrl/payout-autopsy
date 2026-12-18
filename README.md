@@ -39,7 +39,7 @@ reconciles the net total per currency against a value you trust.
 npm test
 ```
 
-42 tests, no framework beyond Node's built-in runner: unit tests for money,
+43 tests, no framework beyond Node's built-in runner: unit tests for money,
 parsing, audit rules and the CLI, plus seeded property/fuzz suites (2,000
 format→parse round-trips, shuffle-invariance of net totals, 3,000 random
 byte-soup inputs, 1,000 mutated valid ledgers). Every fuzz case is seeded, so

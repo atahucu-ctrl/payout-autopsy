@@ -120,3 +120,15 @@ test("deterministic: same input, byte-identical anomaly order", () => {
   const two = JSON.stringify(run(csv).anomalies);
   assert.equal(one, two);
 });
+
+test("huge ledger: text report caps anomaly list, counts by code", async () => {
+  const { renderText } = await import("../src/report.mjs");
+  const rows = ["id,date,amount,currency,type,counterparty"];
+  for (let i = 0; i < 500; i++) {
+    rows.push(`x,2026-12-01T00:00:00Z,5.00,USD,payout,alice`);
+  }
+  const text = renderText(run(rows.join("\n")));
+  assert.ok(text.includes("more (full list in --json)"));
+  assert.ok(text.includes("DUPLICATE_ID×499"));
+  assert.ok(text.split("\n").length < 230);
+});
