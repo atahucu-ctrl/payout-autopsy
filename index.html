@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payout Autopsy — exact auditor for messy ledgers</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b0e14; --panel:#12161f; --line:#232a38;
+          --text:#e6e9f0; --muted:#8b94a7; --accent:#ffb454; --ok:#7ee787;
+          --warn:#ffb454; --err:#ff7b72; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+         font:16px/1.55 system-ui, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 40px 20px 80px; }
+  h1 { font-size: 2.2rem; margin: 0 0 4px; letter-spacing:-.02em; }
+  h1 .accent { color: var(--accent); }
+  .sub { color: var(--muted); margin: 0 0 28px; max-width: 65ch; }
+  .panel { background:var(--panel); border:1px solid var(--line);
+           border-radius:12px; padding:18px; margin-bottom:18px; }
+  textarea { width:100%; min-height:190px; background:#0d1017; color:var(--text);
+    border:1px solid var(--line); border-radius:8px; padding:12px;
+    font:13px/1.5 ui-monospace, monospace; resize:vertical; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; margin-top:12px; align-items:center; }
+  button { background:var(--accent); color:#191204; border:0; border-radius:8px;
+    padding:10px 18px; font-weight:700; cursor:pointer; font-size:15px; }
+  button.ghost { background:transparent; color:var(--text);
+    border:1px solid var(--line); font-weight:500; }
+  .verdict { font:700 1.05rem ui-monospace, monospace; }
+  .CLEAN { color:var(--ok); } .ANOMALIES_FOUND { color:var(--warn); }
+  .UNREADABLE { color:var(--err); }
+  table { width:100%; border-collapse:collapse; font:14px ui-monospace, monospace; }
+  th, td { text-align:right; padding:7px 10px; border-bottom:1px solid var(--line); }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--muted); font-weight:500; }
+  ul.anomalies { list-style:none; margin:0; padding:0;
+    font:13px/1.6 ui-monospace, monospace; }
+  ul.anomalies li { padding:6px 0; border-bottom:1px solid var(--line); }
+  .sev-error { color:var(--err); } .sev-warn { color:var(--warn); }
+  .sev-info { color:var(--muted); }
+  code { background:#0d1017; padding:1px 6px; border-radius:5px;
+         font:13px ui-monospace, monospace; }
+  .muted { color:var(--muted); font-size:14px; }
+  a { color:var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Payout <span class="accent">Autopsy</span></h1>
+  <p class="sub">Drop in a messy payout or ledger export — CSV, JSON, NDJSON,
+  mixed currencies, duplicate ids, refunds, fees, broken rows. It reconciles
+  <strong>exactly</strong> (BigInt minor units, no floats anywhere) and names
+  every anomaly it finds. Hostile input is a finding, never a crash.
+  The same engine runs in the CLI; this page is the identical code.</p>
+
+  <div class="panel">
+    <textarea id="input" spellcheck="false" aria-label="Ledger input"
+      placeholder="Paste CSV or JSON here, or load a sample…"></textarea>
+    <div class="row">
+      <button id="run">Run autopsy</button>
+      <button class="ghost" data-sample="samples/messy.csv">Messy CSV sample</button>
+      <button class="ghost" data-sample="samples/clean.csv">Clean sample</button>
+      <button class="ghost" data-sample="samples/messy.json">Messy JSON sample</button>
+      <span class="muted">or drop a file anywhere on the page</span>
+    </div>
+  </div>
+
+  <div class="panel" id="output" hidden>
+    <div class="verdict" id="verdict"></div>
+    <p class="muted" id="summary"></p>
+    <div id="totals"></div>
+    <h3>Anomalies</h3>
+    <ul class="anomalies" id="anomalies"></ul>
+  </div>
+
+  <p class="muted">CLI: <code>node bin/payout-autopsy.mjs samples/messy.csv</code> ·
+  Tests (one command): <code>npm test</code> ·
+  Code Olympics Winter 2026, Precision lane.</p>
+</main>
+<script type="module">
+import { parseInput } from "./src/parse.mjs";
+import { audit } from "./src/audit.mjs";
+import { toJsonable } from "./src/report.mjs";
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g,
+  (c) => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+
+function run() {
+  const result = audit(parseInput($("input").value));
+  const json = toJsonable(result);
+  $("output").hidden = false;
+  $("verdict").innerHTML =
+    `verdict: <span class="${esc(json.verdict)}">${esc(json.verdict)}</span>`;
+  $("summary").textContent =
+    `${json.rowsAudited} rows audited, ${json.rowsExcluded} excluded, ` +
+    `${json.anomalyCounts.error} error / ${json.anomalyCounts.warn} warn / ` +
+    `${json.anomalyCounts.info} info (${json.format})`;
+  $("totals").innerHTML = json.totals.length ? `<table>
+    <tr><th>currency</th><th>in</th><th>out</th><th>refunds</th><th>fees</th><th>net</th><th>pending</th></tr>
+    ${json.totals.map((t) => `<tr><td>${esc(t.currency)}</td><td>${esc(t.in)}</td>
+      <td>${esc(t.out)}</td><td>${esc(t.refunds)}</td><td>${esc(t.fees)}</td>
+      <td><strong>${esc(t.net)}</strong></td><td>${esc(t.pendingNet)}</td></tr>`).join("")}
+    </table>` : "<p class='muted'>No readable totals.</p>";
+  $("anomalies").innerHTML = json.anomalies.length
+    ? json.anomalies.map((a) => `<li><span class="sev-${esc(a.severity)}">[${esc(a.severity)}]</span>
+        row ${esc(a.row)} <strong>${esc(a.code)}</strong>${a.id ? " id=" + esc(a.id) : ""}
+        — ${esc(a.detail)}</li>`).join("")
+    : "<li>None. The ledger reconciles exactly.</li>";
+}
+
+$("run").addEventListener("click", run);
+document.querySelectorAll("[data-sample]").forEach((btn) =>
+  btn.addEventListener("click", async () => {
+    $("input").value = await (await fetch(btn.dataset.sample)).text();
+    run();
+  }));
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", async (e) => {
+  e.preventDefault();
+  const file = e.dataTransfer.files[0];
+  if (file) { $("input").value = await file.text(); run(); }
+});
+// Start with the messy sample so the first paint already proves the point.
+fetch("samples/messy.csv").then((r) => r.text()).then((t) => {
+  $("input").value = t; run();
+}).catch(() => {});
+</script>
+</body>
+</html>
