@@ -1,0 +1,17 @@
+{
+  "name": "payout-autopsy",
+  "version": "1.0.0",
+  "description": "Deterministic auditor for messy payout/ledger CSV and JSON: exact BigInt reconciliation per currency, named anomalies, hostile input never crashes.",
+  "type": "module",
+  "bin": {
+    "payout-autopsy": "bin/payout-autopsy.mjs"
+  },
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'",
+    "demo": "node bin/payout-autopsy.mjs samples/messy.csv"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
