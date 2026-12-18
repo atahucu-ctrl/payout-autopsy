@@ -80,3 +80,8 @@ test("hostile input never throws", () => {
     assert.ok(Array.isArray(r.records) && Array.isArray(r.findings));
   }
 });
+
+test("timestamps: YYYY/MM/DD unambiguous, invalid rejected", () => {
+  assert.equal(parseTimestamp("2026/12/19").epochMs, Date.UTC(2026, 11, 19));
+  assert.equal(parseTimestamp("2026/02/30").ok, false);
+});

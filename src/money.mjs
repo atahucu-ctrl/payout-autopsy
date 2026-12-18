@@ -37,7 +37,9 @@ export function parseMoney(raw, currencyHint = null) {
     issues.push("AMOUNT_AS_FLOAT");
   }
   if (typeof raw !== "string") return fail(["AMOUNT_NOT_A_NUMBER"]);
-  let s = raw.trim();
+  // Fullwidth digits/punctuation (common in CJK exports) normalise to ASCII.
+  let s = raw.replace(/[０-９．，－＋]/g, (c) =>
+    String.fromCharCode(c.charCodeAt(0) - 0xfee0)).trim();
   if (s === "") return fail(["MISSING_AMOUNT"]);
   if (s.length > 200) return fail(["AMOUNT_TOO_LONG"]);
 

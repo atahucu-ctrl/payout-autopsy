@@ -96,3 +96,8 @@ test("formatMoney is exact inverse of parseMoney", () => {
   assert.equal(formatMoney(-5n, "USD"), "-0.05");
   assert.equal(formatMoney(1500n, "JPY"), "1500");
 });
+
+test("fullwidth digits normalise exactly", () => {
+  assert.equal(minor("１２３４．５６", "USD"), 123456n);
+  assert.equal(minor("－７．００", "USD"), -700n);
+});

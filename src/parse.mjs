@@ -231,6 +231,15 @@ export function parseTimestamp(raw) {
     return { ok: true, epochMs, issues };
   }
 
+  // YYYY/MM/DD is unambiguous.
+  const ymd = s.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+  if (ymd) {
+    if (!validDate(+ymd[1], +ymd[2], +ymd[3])) {
+      return { ok: false, epochMs: null, issues: ["INVALID_DATE"] };
+    }
+    return { ok: true, epochMs: Date.UTC(+ymd[1], +ymd[2] - 1, +ymd[3]),
+             issues: ["NAIVE_TIMESTAMP_NO_TIMEZONE"] };
+  }
   // Slash dates: unambiguous only when one side exceeds 12.
   const slash = s.match(/^(\d{1,2})[/.](\d{1,2})[/.](\d{4})(?:[ ,]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/);
   if (slash) {
