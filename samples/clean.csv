@@ -1,0 +1,4 @@
+id,date,amount,currency,type,fee,original_id
+a1,2026-12-01T00:00:00Z,100.00,USD,income,0,
+a2,2026-12-02T00:00:00Z,30.00,USD,payout,0.90,
+a3,2026-12-03T00:00:00Z,10.00,USD,refund,0,a2
