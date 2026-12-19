@@ -37,6 +37,11 @@ const SEVERITY = {
   FIELD_TOO_LONG: "warn", JSON_NOT_A_LEDGER: "error", SEQUENCE_GAP: "info",
   EXCLUDED_STATUS: "info", PENDING_NOT_SETTLED: "info",
   MISSING_CURRENCY_DEFAULTED: "warn", OPENING_BALANCE_IMPLIED: "info",
+  FORMULA_INJECTION_RISK: "warn", DUPLICATE_JSON_KEY: "warn",
+  PROTOTYPE_POLLUTION_KEY: "warn", NESTED_AMOUNT_OBJECT: "warn",
+  HOMOGLYPH_HEADER: "warn", DUPLICATE_ID_NORMALIZED: "warn",
+  NEAR_DUPLICATE_ROW: "warn", FEE_CURRENCY_MISMATCH: "error",
+  REFUND_CURRENCY_MISMATCH: "error", BALANCE_CURRENCY_MISMATCH: "warn",
 };
 
 export function classifyType(raw) {
@@ -66,6 +71,16 @@ export function audit(parsed, opts = {}) {
     const f = rec.fields;
     const id = f.id === undefined || String(f.id).trim() === "" ? null : String(f.id).trim();
     if (!id) add("MISSING_ID", rec.row, "row has no id; duplicates cannot be detected for it");
+    // Spreadsheet formula injection: a cell starting = + @ (or -letter, |, %)
+    // executes when the export is opened in Excel/Sheets. Amounts are exempt
+    // (a leading - there is a sign, already parsed exactly).
+    for (const [field, v] of Object.entries(f)) {
+      if (field === "amount" || field === "fee" || field === "balance" || typeof v !== "string") continue;
+      const cell = v.replace(/^[\t\r\n ]+/, "");
+      if (/^[=+@|%]/.test(cell) || /^-[A-Za-z]/.test(cell) || /^=.*\|/.test(cell))
+        add("FORMULA_INJECTION_RISK", rec.row,
+          `${field} cell ${JSON.stringify(v.slice(0, 40))} starts like a spreadsheet formula; opening this export can execute it`, id);
+    }
 
     const currencyRaw = f.currency === undefined || String(f.currency).trim() === ""
       ? null : String(f.currency).trim().toUpperCase();
@@ -100,8 +115,14 @@ export function audit(parsed, opts = {}) {
 
     let fee = 0n;
     if (f.fee !== undefined && String(f.fee).trim() !== "") {
-      const feeParsed = parseMoney(f.fee, currency);
-      if (feeParsed.ok) {
+      let feeParsed = parseMoney(f.fee, null);
+      if (feeParsed.ok && !feeParsed.currency) feeParsed = parseMoney(f.fee, currency);
+      if (feeParsed.ok && feeParsed.currency && feeParsed.currency !== currency) {
+        // A fee in another currency cannot be subtracted from this row's
+        // effect without FX; flag loudly and exclude it, never guess a rate.
+        add("FEE_CURRENCY_MISMATCH", rec.row,
+          `fee is denominated in ${feeParsed.currency} but the row is ${currency}; fee excluded from the effect (no FX guessing)`, id);
+      } else if (feeParsed.ok) {
         fee = feeParsed.minor;
         if (fee < 0n) add("NEGATIVE_FEE", rec.row, `fee ${formatMoney(fee, currency)} ${currency} is negative (a rebate?)`, id);
         const absAmt = money.minor < 0n ? -money.minor : money.minor;
@@ -131,8 +152,12 @@ export function audit(parsed, opts = {}) {
 
     let balance = null;
     if (f.balance !== undefined && String(f.balance).trim() !== "") {
-      const b = parseMoney(f.balance, currency);
-      if (b.ok) balance = b.minor;
+      let b = parseMoney(f.balance, null);
+      if (b.ok && !b.currency) b = parseMoney(f.balance, currency);
+      if (b.ok && b.currency && b.currency !== currency) {
+        add("BALANCE_CURRENCY_MISMATCH", rec.row,
+          `balance is denominated in ${b.currency} but the row is ${currency}; balance not verified for this row`, id);
+      } else if (b.ok) balance = b.minor;
       else add("AMOUNT_NOT_A_NUMBER", rec.row, `balance ${JSON.stringify(f.balance)} is not a number`, id);
     }
 
@@ -142,6 +167,7 @@ export function audit(parsed, opts = {}) {
   }
 
   detectDuplicates(entries, add);
+  detectNearDuplicates(entries, add);
   detectRefunds(entries, add);
   detectOrderAndBalances(entries, add);
   detectSequenceGaps(entries, add);
@@ -203,13 +229,22 @@ function issueDetail(issue, raw, money) {
   return `amount ${JSON.stringify(raw ?? null)}`;
 }
 
+const normId = (id) => String(id).trim().replace(/\s+/g, " ").toLowerCase();
+
 function detectDuplicates(entries, add) {
-  const byId = new Map(); const byFingerprint = new Map();
+  const byId = new Map(); const byFingerprint = new Map(); const byNormId = new Map();
   for (const e of entries) {
     if (e.id) {
       if (byId.has(e.id)) {
         add("DUPLICATE_ID", e.row, `id "${e.id}" already seen on row ${byId.get(e.id)}`, e.id);
-      } else byId.set(e.id, e.row);
+      } else {
+        byId.set(e.id, e.row);
+        const n = normId(e.id); const prev = byNormId.get(n);
+        if (prev && prev.id !== e.id)
+          add("DUPLICATE_ID_NORMALIZED", e.row,
+            `id ${JSON.stringify(e.id)} differs from row ${prev.row} id ${JSON.stringify(prev.id)} only by case/whitespace — same payout, respelled`, e.id);
+        else if (!prev) byNormId.set(n, e);
+      }
     }
     if (e.amount !== null && e.epochMs !== null) {
       const fp = [e.currency, e.amount.toString(), e.epochMs, (e.counterparty || "").toLowerCase()].join("|");
@@ -222,16 +257,49 @@ function detectDuplicates(entries, add) {
   }
 }
 
+/** Near-duplicates: same counterparty+currency, amount within 1 minor unit
+ *  and timestamp within 1 second, different id. Exact duplicates are already
+ *  DUPLICATE_ROW; this catches the "one cent / one second apart" double-pay
+ *  that exact matching misses. Bucketed + time-sorted, so O(n log n). */
+function detectNearDuplicates(entries, add) {
+  const buckets = new Map();
+  for (const e of entries) {
+    if (e.amount === null || e.epochMs === null || !e.counterparty) continue;
+    const key = e.currency + "|" + e.counterparty.trim().toLowerCase();
+    (buckets.get(key) ?? buckets.set(key, []).get(key)).push(e);
+  }
+  for (const bucket of buckets.values()) {
+    bucket.sort((a, b) => a.epochMs - b.epochMs || a.row - b.row);
+    for (let i = 0; i < bucket.length; i++) {
+      for (let j = i + 1; j < bucket.length && bucket[j].epochMs - bucket[i].epochMs <= 1000; j++) {
+        const a = bucket[i], b = bucket[j];
+        if (a.id && b.id && normId(a.id) === normId(b.id)) continue;
+        const diff = a.amount > b.amount ? a.amount - b.amount : b.amount - a.amount;
+        if (diff === 0n && a.epochMs === b.epochMs) continue; // exact: DUPLICATE_ROW owns it
+        if (diff <= 1n)
+          add("NEAR_DUPLICATE_ROW", b.row,
+            `within 1 minor unit and 1 second of row ${a.row} (same counterparty ${JSON.stringify(b.counterparty)}, ${b.currency}) under a different id — possible double payout, respelled`, b.id);
+      }
+    }
+  }
+}
+
 function detectRefunds(entries, add) {
   const byId = new Map(entries.filter((e) => e.id).map((e) => [e.id, e]));
+  const byNormId = new Map(entries.filter((e) => e.id).map((e) => [normId(e.id), e]));
   const refundedAgainst = new Map();
   for (const e of entries) {
     if (e.kind !== "refund" || e.amount === null) continue;
     const magnitude = e.amount < 0n ? -e.amount : e.amount;
     if (e.originalId) {
-      const orig = byId.get(e.originalId);
+      const orig = byId.get(e.originalId) || byNormId.get(normId(e.originalId));
       if (!orig) {
         add("REFUND_WITHOUT_ORIGINAL", e.row, `refund references original "${e.originalId}" which is not in the ledger`, e.id);
+        continue;
+      }
+      if (orig.currency !== e.currency) {
+        add("REFUND_CURRENCY_MISMATCH", e.row,
+          `refund is ${e.currency} but original "${e.originalId}" is ${orig.currency}; amounts are not comparable without FX`, e.id);
         continue;
       }
       const origMag = orig.amount === null ? 0n : (orig.amount < 0n ? -orig.amount : orig.amount);

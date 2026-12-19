@@ -39,7 +39,7 @@ reconciles the net total per currency against a value you trust.
 npm test
 ```
 
-45 tests, no framework beyond Node's built-in runner: unit tests for money,
+55 tests, no framework beyond Node's built-in runner: unit tests for money,
 parsing, audit rules and the CLI, plus seeded property/fuzz suites (2,000
 format→parse round-trips, shuffle-invariance of net totals, 3,000 random
 byte-soup inputs, 1,000 mutated valid ledgers). Every fuzz case is seeded, so
@@ -66,6 +66,16 @@ a failure reproduces forever. The invariant asserted everywhere:
 - **Expected totals**: `--expect` compares against a trusted figure and
   reports the exact delta (`EXPECTED_TOTAL_MISMATCH`).
 - **Sequence gaps** in numeric ids, out-of-order and future dates.
+- **Adversarial exports** (v3): spreadsheet formula-injection cells
+  (`=cmd|...`, `+2+2`, `@SUM(...)`) named before you open the file in Excel;
+  JSON duplicate keys named instead of silently last-wins; `__proto__` /
+  `constructor` keys ignored and named; nested amount objects unwrapped
+  explicitly; homoglyph headers (Cyrillic `аmount`, zero-width characters)
+  folded to the real column and named; ids respelled by case/whitespace
+  caught as normalized duplicates; near-duplicates (within 1 minor unit
+  and 1 second, same counterparty) flagged; a fee or refund denominated in
+  a different currency than its row/original is named and excluded —
+  never converted at a guessed FX rate.
 
 ## Edge cases covered (each has a test)
 
@@ -104,8 +114,8 @@ is flagged.
 - A balance column is verified in file order; if the export is sorted
   newest-first, expect `BALANCE_MISMATCH`/`OUT_OF_ORDER_DATE` findings —
   that disagreement is itself the signal.
-- Duplicate detection is exact-match on amount+timestamp+counterparty;
-  near-duplicates (one cent apart, one second apart) are not flagged.
+- Near-duplicate detection needs a counterparty and a timestamp; rows
+  missing either can only be caught by id.
 
 ## Decisions
 

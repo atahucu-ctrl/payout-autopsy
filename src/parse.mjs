@@ -14,13 +14,25 @@ export const COLUMN_ALIASES = {
   originalId: ["original_id", "refund_of", "parent_id", "reverses", "related_id"],
 };
 
-const normHeader = (h) => String(h).trim().toLowerCase().replace(/[\s-]+/g, "_").replace(/^\ufeff/, "");
+// Cyrillic/Greek/fullwidth lookalikes that render like ASCII header letters.
+// A header "аmount" (Cyrillic а) must map like "amount" AND be named, because
+// homoglyph headers are how a column gets silently dropped or spoofed.
+const HOMOGLYPHS = { "а":"a","е":"e","о":"o","р":"p","с":"c","х":"x","у":"y","к":"k","м":"m","н":"h","т":"t","в":"b","і":"i","ј":"j","ѕ":"s","һ":"h","ԁ":"d","ɡ":"g","α":"a","ε":"e","ι":"i","κ":"k","ν":"v","ο":"o","ρ":"p","τ":"t","υ":"u","χ":"x" };
+export function foldHomoglyphs(str) {
+  return String(str).replace(/[\u200b-\u200d\ufeff]/g, "")
+    .replace(/[\uff01-\uff5e]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .split("").map((c) => HOMOGLYPHS[c] || HOMOGLYPHS[c.toLowerCase()] || c).join("");
+}
+const normHeader = (h) => foldHomoglyphs(h).trim().toLowerCase().replace(/[\s-]+/g, "_").replace(/^\ufeff/, "");
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 /** Map raw headers to canonical fields. Returns {map, findings}. */
 export function mapColumns(headers) {
   const map = {}; const findings = []; const seen = new Set();
   headers.forEach((h, i) => {
     const n = normHeader(h);
+    if (foldHomoglyphs(h) !== String(h))
+      findings.push({ code: "HOMOGLYPH_HEADER", row: 1, detail: `header ${JSON.stringify(h)} contains lookalike/zero-width characters; folded to "${n}"` });
     if (seen.has(n)) findings.push({ code: "DUPLICATE_HEADER", row: 1, detail: `header "${h}" appears more than once; first wins` });
     seen.add(n);
     for (const [field, aliases] of Object.entries(COLUMN_ALIASES)) {
@@ -102,7 +114,7 @@ export function parseInput(text) {
   }
   if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
     const json = tryJson(trimmed);
-    if (json.ok) return recordsFromJson(json.value, findings);
+    if (json.ok) { findings.push(...duplicateJsonKeyFindings(trimmed)); return recordsFromJson(json.value, findings); }
     // Maybe NDJSON: one object per line.
     const lines = trimmed.split(/\r?\n/).filter((l) => l.trim() !== "");
     if (lines.length > 1 && lines.every((l) => l.trim().startsWith("{"))) {
@@ -117,6 +129,35 @@ export function parseInput(text) {
     findings.push({ code: "BAD_JSON", row: 0, detail: "starts like JSON but does not parse; falling back to CSV" });
   }
   return recordsFromCsv(clean, findings);
+}
+
+/** JSON.parse silently keeps the last duplicate key; scan raw text so a
+ *  {"amount":"1.00","amount":"999.00"} row is named, not silently resolved. */
+export function duplicateJsonKeyFindings(text) {
+  const findings = []; const stack = []; let i = 0;
+  const readString = () => { let out = ""; i++; // opening quote
+    while (i < text.length) { const c = text[i++];
+      if (c === "\\") { const e = text[i++];
+        if (e === "u") { out += String.fromCharCode(parseInt(text.slice(i, i + 4), 16) || 0); i += 4; }
+        else out += { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f" }[e] ?? e; }
+      else if (c === '"') break; else out += c; }
+    return out; };
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '"') { const str = readString();
+      let j = i; while (j < text.length && /\s/.test(text[j])) j++;
+      const top = stack[stack.length - 1];
+      if (text[j] === ":" && top && top.type === "object") {
+        if (top.keys.has(str)) findings.push({ code: "DUPLICATE_JSON_KEY", row: 0,
+          detail: `key ${JSON.stringify(str)} appears twice in one JSON object; JSON.parse kept only the last value` });
+        top.keys.add(str);
+      }
+    } else if (c === "{") { stack.push({ type: "object", keys: new Set() }); i++; }
+    else if (c === "[") { stack.push({ type: "array" }); i++; }
+    else if (c === "}" || c === "]") { stack.pop(); i++; }
+    else i++;
+  }
+  return findings;
 }
 
 function tryJson(s) {
@@ -144,10 +185,33 @@ function recordsFromJson(value, findings) {
       return;
     }
     const fields = {};
-    const byNorm = {};
-    for (const [k, v] of Object.entries(item)) byNorm[normHeader(k)] = v;
+    const byNorm = Object.create(null);
+    for (const [k, v] of Object.entries(item)) {
+      if (DANGEROUS_KEYS.has(k)) {
+        findings.push({ code: "PROTOTYPE_POLLUTION_KEY", row: i + 1,
+          detail: `key ${JSON.stringify(k)} ignored; prototype-pollution keys never reach the engine` });
+        continue;
+      }
+      const n = normHeader(k);
+      if (foldHomoglyphs(k) !== k) findings.push({ code: "HOMOGLYPH_HEADER", row: i + 1,
+        detail: `key ${JSON.stringify(k)} contains lookalike characters; folded to "${n}"` });
+      byNorm[n] = v;
+    }
     for (const [field, aliases] of Object.entries(COLUMN_ALIASES)) {
       for (const a of aliases) if (a in byNorm) { fields[field] = byNorm[a]; break; }
+    }
+    // Nested amount object: {"amount":{"value":"12.00","currency":"EUR"}}
+    if (fields.amount && typeof fields.amount === "object" && !Array.isArray(fields.amount)) {
+      const nested = fields.amount;
+      const inner = nested.value ?? nested.amount ?? nested.minor ?? nested.total;
+      findings.push({ code: "NESTED_AMOUNT_OBJECT", row: i + 1,
+        detail: "amount is a nested object; unwrapped its value/currency explicitly" });
+      if (fields.currency === undefined && (nested.currency ?? nested.ccy))
+        fields.currency = nested.currency ?? nested.ccy;
+      fields.amount = inner;
+    } else if (Array.isArray(fields.amount)) {
+      findings.push({ code: "NESTED_AMOUNT_OBJECT", row: i + 1,
+        detail: "amount is an array, not a scalar; rejected as not-a-number" });
     }
     records.push({ row: i + 1, fields, raw: item });
   });
